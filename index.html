@@ -1,0 +1,167 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>MAX STUDIO Web Player</title>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,700&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#f3f1ff;--dim:#a9a5c8;--bg:#0c0a1f;--a:#8f7bff;--b:#35d6ee;--glass:#ffffff14}
+*{box-sizing:border-box;margin:0}
+body{font:15px 'Bricolage Grotesque',system-ui,sans-serif;color:var(--ink);background:var(--bg);min-height:100vh}
+#bg{position:fixed;inset:-60px;z-index:-1;background:center/cover;filter:blur(60px) brightness(.35) saturate(1.6)}
+main{max-width:980px;margin:auto;padding:16px 16px 190px;display:grid;gap:20px}
+@media(min-width:800px){main{grid-template-columns:420px 1fr;align-items:start}header{grid-column:1/-1}}
+header h1{font-size:30px;margin-bottom:12px}
+.glass{background:var(--glass);border:1px solid #ffffff26;border-radius:22px;backdrop-filter:blur(24px)}
+input,button{font:inherit;color:inherit}
+input[type=search]{width:100%;padding:14px 18px;border-radius:99px}
+button{background:var(--glass);border:1px solid #ffffff26;border-radius:99px;padding:9px 15px;cursor:pointer}
+button[aria-pressed=true]{background:var(--a);color:#0c0a1f}
+:focus-visible{outline:2px solid var(--b);outline-offset:2px}
+#video{aspect-ratio:16/9;min-height:200px;overflow:hidden}
+#video>*{width:100%;height:100%;border:0}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+#lyrics{max-height:260px;overflow:auto;padding:14px;color:var(--dim);line-height:2}
+#lyrics .on{color:var(--ink);font-weight:700;font-size:18px}
+li{display:flex;gap:12px;align-items:center;padding:8px;border-radius:14px;cursor:pointer;list-style:none}
+li:hover,li.on{background:var(--glass)}
+li img{width:64px;height:48px;object-fit:cover;border-radius:10px}
+li div{flex:1;min-width:0}li b,li small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+small{color:var(--dim)}ul{padding:0}
+footer{position:fixed;left:10px;right:10px;bottom:calc(10px + env(safe-area-inset-bottom));max-width:720px;margin:auto;padding:12px 16px;text-align:center}
+footer input{width:100%;accent-color:var(--b)}
+#now{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#play{background:var(--ink);color:#0c0a1f;min-width:84px}
+</style></head><body><div id="bg"></div>
+<main>
+<header><h1>MAX STUDIO</h1><form id="form"><input type="search" id="q" class="glass" placeholder="Search songs or artists" aria-label="Search songs or artists"></form></header>
+<section>
+  <div id="video" class="glass"><div id="yt"></div></div>
+  <div class="row"><button id="like">Like</button><button id="lyr">Lyrics</button></div>
+  <div id="lyrics" class="glass" hidden></div>
+  <div class="row" id="fx"><button data-fx="0" aria-pressed="true">Normal</button><button data-fx="3">3D</button><button data-fx="8">8D</button><label><button id="pick">Open my files</button></label></div>
+  <small>3D and 8D work on files from your device. Use headphones.</small>
+  <input type="file" id="files" accept="audio/*" multiple hidden>
+</section>
+<section>
+  <div class="row"><button data-tab="results" aria-pressed="true">Results</button><button data-tab="queue">Queue</button><button data-tab="liked">Liked</button><button data-tab="history">History</button></div>
+  <p id="msg"><small>Search for a song to start listening.</small></p><ul id="list"></ul>
+</section>
+</main>
+<footer class="glass"><div id="now">Nothing playing</div><input type="range" id="seek" value="0" max="100" aria-label="Seek"><small id="time">0:00</small>
+<div class="row" style="justify-content:center;margin:6px 0 0"><button id="prev">Previous</button><button id="play">Play</button><button id="next">Next</button></div></footer>
+<audio id="audio"></audio>
+<script>
+const $=s=>document.querySelector(s), audio=$('#audio');
+const load=k=>{try{return JSON.parse(localStorage[k])||[]}catch{return[]}};
+const lists={results:[],queue:[],liked:load('liked'),history:load('history')};
+let tab='results',cur=null,index=0,yt,ytReady=false,lines=[];
+const save=k=>{try{localStorage[k]=JSON.stringify(lists[k])}catch{}};
+const local=()=>cur&&cur.url;
+const fmt=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
+
+function render(){
+  const ul=$('#list');ul.textContent='';
+  $('#msg').hidden=lists[tab].length>0;
+  if(!lists[tab].length)$('#msg').firstChild.textContent=tab==='results'?'Search for a song to start listening.':'Nothing here yet.';
+  lists[tab].forEach((t,i)=>{
+    const li=document.createElement('li');li.tabIndex=0;if(cur&&t.id===cur.id)li.className='on';
+    const img=document.createElement('img');img.alt='';if(t.art)img.src=t.art;
+    const d=document.createElement('div'),b=document.createElement('b'),s=document.createElement('small');
+    b.textContent=t.title;s.textContent=t.artist;d.append(b,s);
+    const add=document.createElement('button');add.textContent='+';add.setAttribute('aria-label','Add to queue');
+    add.onclick=e=>{e.stopPropagation();lists.queue.push(t);add.textContent='✓'};
+    li.append(img,d,add);
+    li.onclick=()=>{if(tab!=='queue')lists.queue=[...lists[tab]];start(i)};
+    li.onkeydown=e=>{if(e.key==='Enter')li.onclick()};
+    ul.append(li);
+  });
+}
+function start(i){
+  const t=lists.queue[i];if(!t)return;index=i;cur=t;lines=[];
+  audio.pause();if(ytReady)yt.stopVideo();
+  if(t.url){audio.src=t.url;audio.play()}
+  else if(ytReady)yt.loadVideoById(t.id);
+  else{$('#now').textContent='Player is still loading. Tap the song again.';return}
+  $('#now').textContent=t.title+' — '+t.artist;
+  $('#bg').style.backgroundImage=t.art?`url("${t.art}")`:'';
+  if(!t.url){lists.history=[t,...lists.history.filter(x=>x.id!==t.id)].slice(0,50);save('history')}
+  $('#like').setAttribute('aria-pressed',lists.liked.some(x=>x.id===t.id));
+  if('mediaSession'in navigator)navigator.mediaSession.metadata=new MediaMetadata({title:t.title,artist:t.artist});
+  render();if(!$('#lyrics').hidden)lyrics();
+}
+async function lyrics(){
+  const box=$('#lyrics'),t=cur;lines=[];if(!t){box.textContent='Play a song to see lyrics.';return}
+  box.textContent='Finding lyrics…';
+  const name=t.title.replace(/\(.*?\)|\[.*?\]|\|.*$|official|video|lyrical/gi,' ').trim();
+  try{
+    const r=await (await fetch('https://lrclib.net/api/search?q='+encodeURIComponent(name))).json();
+    if(t!==cur)return;
+    const hit=r.find(x=>x.syncedLyrics)||r.find(x=>x.plainLyrics);
+    if(!hit){box.textContent='No lyrics found for this song.';return}
+    box.textContent='';
+    (hit.syncedLyrics||hit.plainLyrics).split('\n').forEach(row=>{
+      const m=row.match(/^\[(\d+):([\d.]+)\](.*)/),p=document.createElement('p');
+      p.textContent=m?m[3]||'♪':row;box.append(p);
+      if(m)lines.push({at:+m[1]*60+ +m[2],p});
+    });
+  }catch{box.textContent="Couldn't load lyrics. Turn Lyrics off and on to retry."}
+}
+
+// 3D / 8D for local files
+let ctx,panner,depth,lfo,swing;
+function effect(mode){
+  if(!ctx){
+    if(mode==='0')return;
+    ctx=new AudioContext();const src=ctx.createMediaElementSource(audio);
+    panner=ctx.createStereoPanner();src.connect(panner).connect(ctx.destination);
+    const delay=ctx.createDelay();delay.delayTime.value=.022;depth=ctx.createGain();
+    const flip=ctx.createStereoPanner();flip.pan.value=.9;
+    src.connect(delay).connect(depth).connect(flip).connect(ctx.destination);
+    lfo=ctx.createOscillator();swing=ctx.createGain();lfo.connect(swing).connect(panner.pan);lfo.start();
+  }
+  ctx.resume();
+  lfo.frequency.value=mode==='8'?.125:.07;
+  swing.gain.value=mode==='8'?.95:mode==='3'?.3:0;
+  depth.gain.value=mode==='3'?.55:0;
+}
+$('#fx').onclick=e=>{const m=e.target.dataset.fx;if(m===undefined)return;
+  document.querySelectorAll('[data-fx]').forEach(b=>b.setAttribute('aria-pressed',b===e.target));effect(m)};
+$('#pick').onclick=()=>$('#files').click();
+$('#files').onchange=e=>{const add=[...e.target.files].map(f=>({id:f.name+f.size,title:f.name.replace(/\.\w+$/,''),artist:'From your device',url:URL.createObjectURL(f)}));
+  if(!add.length)return;lists.results=add;lists.queue=[...add];show('results');start(0)};
+
+function show(name){tab=name;document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.tab===name));render()}
+document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>show(b.dataset.tab));
+$('#form').onsubmit=async e=>{
+  e.preventDefault();const q=$('#q').value.trim();if(!q)return;
+  show('results');lists.results=[];render();$('#msg').firstChild.textContent='Searching…';
+  try{const r=await fetch('/api/search?q='+encodeURIComponent(q)),d=await r.json();
+    if(!r.ok)throw d.error;lists.results=d.items;render();
+    if(!d.items.length)$('#msg').firstChild.textContent='No songs found. Try another name.';
+  }catch(err){$('#msg').firstChild.textContent=typeof err==='string'?err:'Search failed. Check your connection.'}
+};
+function toggle(){if(!cur)return;if(local())audio.paused?audio.play():audio.pause();else yt.getPlayerState()===1?yt.pauseVideo():yt.playVideo()}
+$('#play').onclick=toggle;
+$('#next').onclick=()=>start(index+1);$('#prev').onclick=()=>start(index-1);
+audio.onended=()=>start(index+1);
+if('mediaSession'in navigator){const m=navigator.mediaSession;m.setActionHandler('nexttrack',()=>start(index+1));m.setActionHandler('previoustrack',()=>start(index-1))}
+$('#like').onclick=()=>{if(!cur||cur.url)return;const had=lists.liked.some(x=>x.id===cur.id);
+  lists.liked=had?lists.liked.filter(x=>x.id!==cur.id):[cur,...lists.liked];save('liked');$('#like').setAttribute('aria-pressed',!had);render()};
+$('#lyr').onclick=()=>{const box=$('#lyrics');box.hidden=!box.hidden;$('#lyr').setAttribute('aria-pressed',!box.hidden);if(!box.hidden)lyrics()};
+$('#seek').onchange=e=>{const v=e.target.value/100;if(local())audio.currentTime=v*audio.duration;else if(cur)yt.seekTo(v*yt.getDuration(),true)};
+setInterval(()=>{
+  if(!cur||(!local()&&!ytReady))return;
+  const at=local()?audio.currentTime:yt.getCurrentTime(),len=(local()?audio.duration:yt.getDuration())||0;
+  const playing=local()?!audio.paused:yt.getPlayerState()===1;
+  $('#play').textContent=playing?'Pause':'Play';
+  if(document.activeElement!==$('#seek'))$('#seek').value=len?at/len*100:0;
+  $('#time').textContent=fmt(at||0)+' / '+fmt(len);
+  const on=lines.filter(l=>l.at<=at).pop();
+  if(on&&!on.p.classList.contains('on')){lines.forEach(l=>l.p.classList.remove('on'));on.p.classList.add('on');
+    const box=$('#lyrics');box.scrollTop+=on.p.getBoundingClientRect().top-box.getBoundingClientRect().top-100}
+},400);
+window.onYouTubeIframeAPIReady=()=>{yt=new YT.Player('yt',{playerVars:{playsinline:1,rel:0},events:{
+  onReady:()=>ytReady=true,onStateChange:e=>{if(e.data===0&&!local())start(index+1)},onError:()=>start(index+1)}})};
+render();
+</script>
+<script src="https://www.youtube.com/iframe_api"></script>
+</body></html>
